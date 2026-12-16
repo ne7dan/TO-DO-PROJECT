@@ -55,6 +55,18 @@ function RemindSelect({ value, onChange, ariaLabel, face, children }) {
   )
 }
 
+function RemindStamp({ stamp, title }) {
+  return (
+    <span
+      className="inline-flex h-6 shrink-0 items-center gap-1 self-center rounded-full border border-black/[0.06] px-2 text-[12px] font-medium tabular-nums text-muted dark:border-zinc-600 dark:text-zinc-300"
+      title={title}
+    >
+      <Bell size={12} strokeWidth={1.75} aria-hidden />
+      {stamp}
+    </span>
+  )
+}
+
 function formatRemindStamp(todo, reminder, t) {
   if (!reminder?.time) return ''
   if (todo.period === 'week' && reminder.weekday) {
@@ -111,6 +123,7 @@ export function TodoItem({
   const [remindSaving, setRemindSaving] = useState(false)
   const [reminderTick, setReminderTick] = useState(0)
   const reminderTime = getReminderTime(todo.id)
+  const reminderStamp = formatRemindStamp(todo, getReminder(todo.id), t)
   void reminderTick
   const [dragging, setDragging] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -577,6 +590,13 @@ export function TodoItem({
                     {displayTodoText(todo.text)}
                   </span>
                 </p>
+
+                {reminderStamp && (
+                  <RemindStamp
+                    stamp={reminderStamp}
+                    title={t('todo.remindAt', { time: reminderStamp })}
+                  />
+                )}
 
                 <div className="relative flex shrink-0 items-center gap-0.5">
                   <button

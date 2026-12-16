@@ -17,8 +17,19 @@ import { isIosNative } from './utils/platform'
 import {
   cancelTodoReminder,
   clearReminderTime,
+  getReminder,
+  setReminder,
   syncTodoReminder,
 } from './lib/goalReminders.ios'
+import {
+  dropPending,
+  forgetDeleted,
+  listDeleted,
+  listPending,
+  rememberDeleted,
+  savePending,
+  UNDO_MS,
+} from './lib/recentlyDeleted'
 import { pickTodayGoals, syncCalendarWidget } from './lib/calendarWidget.ios'
 
 const Pomodoro = lazy(() =>
@@ -52,10 +63,14 @@ export default function TodoApp({ user, onSignOut, onRequestPasswordReset }) {
     moveTodoToDate,
     copyTodoToDate,
     ensureHabitGoals,
-    removeTodosByHabitId,
     setTodoCompletionByHabit,
     toggleTodo,
-    deleteTodo,
+    removeTodoLocal,
+    removeTodosByHabitLocal,
+    putTodoLocal,
+    commitDeleteTodo,
+    restoreTodo,
+    deleteTodosByHabitRemote,
     addSubtask,
     toggleSubtask,
     deleteSubtask,
@@ -73,13 +88,39 @@ export default function TodoApp({ user, onSignOut, onRequestPasswordReset }) {
 
   const {
     habits,
+    loading: habitsLoading,
     refreshHabits,
     addHabit,
     toggleHabit,
     setHabitCompletion,
     skipHabitForDate,
-    deleteHabit,
+    unskipHabitForDate,
+    removeHabitLocal,
+    putHabitLocal,
+    commitDeleteHabit,
+    restoreHabit,
   } = useHabits(user?.id)
+
+  const [deletedItems, setDeletedItems] = useState([])
+  const [undoToast, setUndoToast] = useState(null)
+  const deleteJobsRef = useRef(new Map())
+  const flushedDeletesRef = useRef(false)
+  const finalizeDeleteRef = useRef(async () => {})
+  const deleteApiRef = useRef({})
+  deleteApiRef.current = {
+    removeTodoLocal,
+    removeTodosByHabitLocal,
+    putTodoLocal,
+    commitDeleteTodo,
+    restoreTodo,
+    deleteTodosByHabitRemote,
+    skipHabitForDate,
+    unskipHabitForDate,
+    removeHabitLocal,
+    putHabitLocal,
+    commitDeleteHabit,
+    restoreHabit,
+  }
 
   const pushWidgetSnapshot = useCallback(() => {
     if (todosLoading && allTodos.length === 0) return
@@ -269,12 +310,194 @@ export default function TodoApp({ user, onSignOut, onRequestPasswordReset }) {
     [habits, toggleHabit, setTodoCompletionByHabit],
   )
 
+  const reloadDeleted = useCallback(() => {
+    if (!user?.id) {
+      setDeletedItems([])
+      return
+    }
+    setDeletedItems(listDeleted(user.id))
+  }, [user?.id])
+
+  useEffect(() => {
+    reloadDeleted()
+  }, [reloadDeleted])
+
+  const giveReminder = useCallback((todo, cfg) => {
+    if (!isIosNative() || !cfg || !todo?.id) return
+    setReminder(todo.id, cfg)
+    void syncTodoReminder(todo)
+  }, [])
+
+  const takeReminder = useCallback((todoId) => {
+    if (!isIosNative() || !todoId) return null
+    const cfg = getReminder(todoId)
+    if (!cfg) return null
+    clearReminderTime(todoId)
+    void cancelTodoReminder(todoId)
+    return cfg
+  }, [])
+
+  const finalizePending = useCallback(
+    async (entry) => {
+      const api = deleteApiRef.current
+      if (!entry?.id) return
+      if (entry.kind === 'habit') {
+        const habitId = entry.habit?.id
+        const todosOk = await api.deleteTodosByHabitRemote(habitId)
+        const habitOk = await api.commitDeleteHabit(habitId)
+        if (!todosOk || !habitOk) {
+          if (entry.habit) api.putHabitLocal(entry.habit)
+          for (const todo of entry.habitTodos || []) api.putTodoLocal(todo)
+          if (todosOk && !habitOk) {
+            for (const todo of entry.habitTodos || []) {
+              await api.restoreTodo(todo)
+            }
+          }
+          if (!todosOk && habitOk && entry.habit) {
+            await api.restoreHabit(entry.habit)
+          }
+          dropPending(entry.id)
+          return
+        }
+      } else if (entry.todo?.id) {
+        const ok = await api.commitDeleteTodo(entry.todo.id)
+        if (!ok) {
+          api.putTodoLocal(entry.todo)
+          giveReminder(entry.todo, entry.reminder)
+          dropPending(entry.id)
+          return
+        }
+        if (entry.habitSkip) {
+          api.skipHabitForDate(entry.habitSkip.habitId, entry.habitSkip.date)
+        }
+      }
+      if (user?.id) rememberDeleted(user.id, entry)
+      dropPending(entry.id)
+      reloadDeleted()
+    },
+    [giveReminder, reloadDeleted, user?.id],
+  )
+
+  const restoreEntryLocal = useCallback(
+    (entry) => {
+      const api = deleteApiRef.current
+      if (entry.kind === 'habit') {
+        for (const todo of entry.habitTodos || []) api.putTodoLocal(todo)
+        if (entry.habit) api.putHabitLocal(entry.habit)
+        for (const todo of entry.habitTodos || []) {
+          giveReminder(todo, entry.reminders?.[todo.id])
+        }
+        return
+      }
+      if (entry.todo) api.putTodoLocal(entry.todo)
+      giveReminder(entry.todo, entry.reminder)
+    },
+    [giveReminder],
+  )
+
+  const beginDelete = useCallback(
+    (entry, title) => {
+      savePending(entry)
+      const timer = window.setTimeout(() => {
+        deleteJobsRef.current.delete(entry.id)
+        setUndoToast((current) => (current?.id === entry.id ? null : current))
+        void finalizePending(entry)
+      }, UNDO_MS)
+      deleteJobsRef.current.set(entry.id, { timer, entry })
+      setUndoToast({
+        id: entry.id,
+        title,
+        text: entry.kind === 'habit' ? entry.habit?.text : entry.todo?.text,
+      })
+    },
+    [finalizePending],
+  )
+
+  const undoLastDelete = useCallback(() => {
+    if (!undoToast?.id) return
+    const job = deleteJobsRef.current.get(undoToast.id)
+    if (!job) return
+    window.clearTimeout(job.timer)
+    deleteJobsRef.current.delete(job.entry.id)
+    dropPending(job.entry.id)
+    restoreEntryLocal(job.entry)
+    setUndoToast(null)
+  }, [restoreEntryLocal, undoToast?.id])
+
+  useEffect(() => {
+    flushedDeletesRef.current = false
+  }, [user?.id])
+
+  useEffect(() => {
+    if (!user?.id || todosLoading || habitsLoading || flushedDeletesRef.current) return
+    flushedDeletesRef.current = true
+    const pending = listPending(user.id)
+    for (const entry of pending) {
+      if (entry.kind === 'todo' && entry.todo?.id) removeTodoLocal(entry.todo.id)
+      if (entry.kind === 'habit' && entry.habit?.id) {
+        removeHabitLocal(entry.habit.id)
+        removeTodosByHabitLocal(entry.habit.id)
+      }
+      void finalizePending(entry)
+    }
+  }, [
+    user?.id,
+    todosLoading,
+    habitsLoading,
+    finalizePending,
+    removeTodoLocal,
+    removeHabitLocal,
+    removeTodosByHabitLocal,
+  ])
+
+  finalizeDeleteRef.current = finalizePending
+
+  useEffect(() => {
+    const jobs = deleteJobsRef.current
+    return () => {
+      for (const job of jobs.values()) {
+        window.clearTimeout(job.timer)
+        void finalizeDeleteRef.current(job.entry)
+      }
+      jobs.clear()
+    }
+  }, [])
+
   const handleDeleteHabit = useCallback(
     (id) => {
-      deleteHabit(id)
-      void removeTodosByHabitId(id)
+      const habit = habits.find((item) => item.id === id)
+      if (!habit || !user?.id) return
+      const habitTodos = allTodos.filter((todo) => todo.habitId === id)
+      const reminders = {}
+      for (const todo of habitTodos) {
+        const cfg = takeReminder(todo.id)
+        if (cfg) reminders[todo.id] = cfg
+      }
+      removeHabitLocal(id)
+      removeTodosByHabitLocal(id)
+      beginDelete(
+        {
+          id: `habit:${id}`,
+          userId: user.id,
+          kind: 'habit',
+          deletedAt: Date.now(),
+          habit,
+          habitTodos,
+          reminders,
+        },
+        t('trash.deletedHabit'),
+      )
     },
-    [deleteHabit, removeTodosByHabitId],
+    [
+      allTodos,
+      beginDelete,
+      habits,
+      removeHabitLocal,
+      removeTodosByHabitLocal,
+      t,
+      takeReminder,
+      user?.id,
+    ],
   )
 
   const toggleLockRef = useRef(new Map())
@@ -312,17 +535,72 @@ export default function TodoApp({ user, onSignOut, onRequestPasswordReset }) {
 
   const handleDeleteTodo = useCallback(
     (id) => {
-      const todo = allTodos.find((t) => t.id === id)
-      void deleteTodo(id)
-      if (todo?.habitId && todo.period === 'day') {
-        skipHabitForDate(todo.habitId, todo.date)
-      }
-      if (isIosNative() && todo?.id) {
-        clearReminderTime(todo.id)
-        void cancelTodoReminder(todo.id)
-      }
+      const todo = allTodos.find((item) => item.id === id)
+      if (!todo || !user?.id) return
+      const reminder = takeReminder(todo.id)
+      removeTodoLocal(id)
+      beginDelete(
+        {
+          id: todo.id,
+          userId: user.id,
+          kind: 'todo',
+          deletedAt: Date.now(),
+          todo,
+          reminder,
+          habitSkip:
+            todo.habitId && todo.period === 'day'
+              ? { habitId: todo.habitId, date: todo.date }
+              : null,
+        },
+        t('trash.deletedGoal'),
+      )
     },
-    [allTodos, deleteTodo, skipHabitForDate],
+    [allTodos, beginDelete, removeTodoLocal, t, takeReminder, user?.id],
+  )
+
+  const handleRestoreDeleted = useCallback(
+    async (entry) => {
+      if (!entry || !user?.id) return
+      let ok = false
+      if (entry.kind === 'habit') {
+        for (const todo of entry.habitTodos || []) putTodoLocal(todo)
+        ok = await restoreHabit(entry.habit)
+        if (ok) {
+          for (const todo of entry.habitTodos || []) {
+            const todoOk = await restoreTodo(todo)
+            if (!todoOk) ok = false
+            else giveReminder(todo, entry.reminders?.[todo.id])
+          }
+        }
+      } else if (entry.todo) {
+        ok = await restoreTodo(entry.todo)
+        if (ok && entry.habitSkip) {
+          unskipHabitForDate(entry.habitSkip.habitId, entry.habitSkip.date)
+        }
+        if (ok) giveReminder(entry.todo, entry.reminder)
+      }
+      if (!ok) return
+      forgetDeleted(user.id, entry.id)
+      reloadDeleted()
+    },
+    [
+      giveReminder,
+      putTodoLocal,
+      reloadDeleted,
+      restoreHabit,
+      restoreTodo,
+      unskipHabitForDate,
+      user?.id,
+    ],
+  )
+
+  const handleForgetDeleted = useCallback(
+    (id) => {
+      if (!user?.id) return
+      forgetDeleted(user.id, id)
+      reloadDeleted()
+    },
+    [reloadDeleted, user?.id],
   )
 
   return (
@@ -340,6 +618,9 @@ export default function TodoApp({ user, onSignOut, onRequestPasswordReset }) {
           userEmail={user?.email}
           onSignOut={onSignOut}
           onRequestPasswordReset={onRequestPasswordReset}
+          deletedItems={deletedItems}
+          onRestoreDeleted={handleRestoreDeleted}
+          onForgetDeleted={handleForgetDeleted}
         />
 
         {todosError && (
@@ -428,6 +709,29 @@ export default function TodoApp({ user, onSignOut, onRequestPasswordReset }) {
           onTrackFocusTime={addSpentTime}
         />
       </Suspense>
+
+      {undoToast && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[90] flex justify-center px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+          <div
+            className="pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-main)] px-4 py-3 shadow-[0_12px_40px_rgba(0,0,0,0.18)]"
+            role="status"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-ink dark:text-zinc-50">{undoToast.title}</p>
+              {undoToast.text && (
+                <p className="truncate text-xs text-muted dark:text-zinc-400">{undoToast.text}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={undoLastDelete}
+              className="shrink-0 text-sm font-semibold text-[var(--accent-color)]"
+            >
+              {t('trash.restore')}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

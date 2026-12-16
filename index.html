@@ -24,8 +24,13 @@
             'oled-black': 1,
             'night-blue': 1,
             'matcha-sage': 1,
-            'matcha-dark': 1,
-            'sage-light': 1,
+            'ember-slate': 1,
+            'clay-bloom': 1,
+          }
+          var aliases = {
+            'matcha-dark': 'matcha-sage',
+            'sage-light': 'matcha-sage',
+            'mist-indigo': 'clay-bloom',
           }
           var accents = {
             green: 1,
@@ -52,7 +57,7 @@
           var theme = read('todo-bg-theme', 'cosmic-gray')
           var accent = read('todo-accent', 'green')
 
-          if (theme === 'matcha-dark' || theme === 'sage-light') theme = 'matcha-sage'
+          if (aliases[theme]) theme = aliases[theme]
           if (!themes[theme]) theme = 'cosmic-gray'
           if (!accents[accent]) accent = 'green'
 

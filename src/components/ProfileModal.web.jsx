@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Check, Monitor, Moon, Sun, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Monitor, Moon, Sun, Trash2, X } from 'lucide-react'
 import { supabase } from '../supabaseClient'
 import { useLocale } from '../i18n/LocaleContext'
 import { getDeviceKey, dedupeDevicesByLabel } from '../utils/deviceInfo'
+import { deleteAccountErrorKey, deleteOwnAccount } from '../lib/deleteAccount'
+import {
+  clearCurrentDeviceRevoked,
+  forgetDeviceSeen,
+  markCurrentDeviceRevoked,
+  removeUserDevice,
+} from '../lib/deviceRegistry'
 import {
   NICKNAME_MAX,
   NICKNAME_MIN,
@@ -18,6 +25,7 @@ import {
 } from '../utils/loginLockout'
 import { ACCENTS, BG_THEMES } from '../utils/appearance'
 import { isNetworkError } from '../utils/authErrors'
+import { RecentlyDeletedList } from './RecentlyDeletedList'
 
 const fieldClass =
   'w-full rounded-xl border border-[var(--border-color)] bg-surface dark:bg-zinc-950 px-3.5 py-2.5 text-sm text-ink dark:text-zinc-50 outline-none focus:ring-2 focus:ring-[var(--accent-glow)]'
@@ -70,11 +78,18 @@ export function ProfileModal({
   accent,
   onBgThemeChange,
   onAccentChange,
+  deletedItems = [],
+  onRestoreDeleted,
+  onForgetDeleted,
+  onSignOut,
 }) {
   const { locale, t, localeTag, setLocale } = useLocale()
   const [tab, setTab] = useState('account')
   const [profile, setProfile] = useState(null)
   const [devices, setDevices] = useState([])
+  const [removingId, setRemovingId] = useState(null)
+  const [deletingAccount, setDeletingAccount] = useState(false)
+  const [deleteArmed, setDeleteArmed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(null)
@@ -84,6 +99,7 @@ export function ProfileModal({
   const [nickPassword, setNickPassword] = useState('')
   const [forbiddenChars, setForbiddenChars] = useState(false)
   const [savingNick, setSavingNick] = useState(false)
+  const [panel, setPanel] = useState('main')
 
   const currentKey = getDeviceKey()
   const showAppearance =
@@ -183,11 +199,54 @@ export function ProfileModal({
     }
   }, [open, user, currentKey])
 
+  useEffect(() => {
+    if (!open) {
+      setPanel('main')
+      setDeleteArmed(false)
+    }
+  }, [open])
+
   if (!open) return null
 
   const nickname =
     profile?.nickname || user.user_metadata?.nickname || '—'
   const email = profile?.email || user.email || '—'
+
+  const removeDevice = async (device) => {
+    if (!user?.id || !device?.id || removingId) return
+    const isCurrent = device.device_key === currentKey
+    setRemovingId(device.id)
+    setError(null)
+    if (isCurrent) markCurrentDeviceRevoked()
+    const result = await removeUserDevice(user.id, device)
+    setRemovingId(null)
+    if (!result.ok) {
+      if (isCurrent) clearCurrentDeviceRevoked()
+      setError(
+        result.error?.message === 'not_found'
+          ? t('profile.deviceRemoveFailed')
+          : result.error?.message || t('profile.deviceRemoveFailed'),
+      )
+      return
+    }
+    setDevices((prev) => prev.filter((item) => item.id !== device.id))
+    if (isCurrent) {
+      forgetDeviceSeen(user.id, device.device_key)
+      await onSignOut?.()
+    }
+  }
+
+  const deleteAccount = async () => {
+    if (!user?.id || deletingAccount) return
+    setDeletingAccount(true)
+    setError(null)
+    setStatus(null)
+    const result = await deleteOwnAccount(user)
+    if (!result.ok) {
+      setDeletingAccount(false)
+      setError(t(deleteAccountErrorKey(result.error)))
+    }
+  }
 
   const handleNicknameInput = (e) => {
     const raw = e.target.value
@@ -355,11 +414,26 @@ export function ProfileModal({
       <div className="w-full max-w-md ui-card p-5 sm:p-6 animate-slide-up max-h-[min(90vh,640px)] flex flex-col overflow-hidden overscroll-contain">
         <div className="flex items-start justify-between gap-3 shrink-0">
           <div>
-            <p className="text-[10px] uppercase tracking-[0.16em] text-muted dark:text-zinc-400">
-              {t('profile.title')}
-            </p>
-            <h2 className="font-display text-xl font-semibold text-ink dark:text-zinc-50 mt-0.5">
-              {nickname}
+            {panel === 'deleted' ? (
+              <button
+                type="button"
+                onClick={() => setPanel('main')}
+                className="flex items-center gap-0.5 text-[10px] uppercase tracking-[0.16em] text-muted dark:text-zinc-400"
+              >
+                <ChevronLeft size={14} />
+                {t('profile.title')}
+              </button>
+            ) : (
+              <p className="text-[10px] uppercase tracking-[0.16em] text-muted dark:text-zinc-400">
+                {t('profile.title')}
+              </p>
+            )}
+            <h2
+              className={`font-display font-semibold text-ink dark:text-zinc-50 ${
+                panel === 'deleted' ? 'mt-5 text-3xl leading-tight' : 'mt-0.5 text-xl'
+              }`}
+            >
+              {panel === 'deleted' ? t('trash.title') : nickname}
             </h2>
           </div>
           <button
@@ -372,7 +446,7 @@ export function ProfileModal({
           </button>
         </div>
 
-        {showAppearance && (
+        {showAppearance && panel !== 'deleted' && (
           <div className={`${segmentWrap} mt-5 shrink-0`} role="tablist">
             <SegmentButton
               active={tab === 'account'}
@@ -390,8 +464,27 @@ export function ProfileModal({
         )}
 
         <div className="mt-5 space-y-5 ui-scroll overflow-y-auto overscroll-y-contain min-h-0 pr-1 touch-pan-y">
-          {tab === 'account' || !showAppearance ? (
+          {panel === 'deleted' ? (
+            <RecentlyDeletedList
+              items={deletedItems}
+              onRestore={onRestoreDeleted}
+              onForget={onForgetDeleted}
+            />
+          ) : tab === 'account' || !showAppearance ? (
             <>
+              <button
+                type="button"
+                onClick={() => setPanel('deleted')}
+                className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-canvas-warm/50 px-3.5 py-3 text-left dark:bg-zinc-950/50"
+              >
+                <span className="text-sm font-medium text-ink dark:text-zinc-50">
+                  {t('trash.title')}
+                </span>
+                <span className="flex items-center gap-1 text-sm tabular-nums text-muted dark:text-zinc-400">
+                  {deletedItems.length}
+                  <ChevronRight size={16} />
+                </span>
+              </button>
               <section className="space-y-2">
                 <h3 className="text-[10px] uppercase tracking-[0.16em] text-muted dark:text-zinc-400">
                   {t('profile.account')}
@@ -536,6 +629,16 @@ export function ProfileModal({
                               {formatDate(device.last_seen, localeTag)}
                             </p>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => void removeDevice(device)}
+                            disabled={removingId === device.id}
+                            aria-label={t('profile.removeDevice')}
+                            title={t('profile.removeDevice')}
+                            className="btn-danger-hover mt-0.5 shrink-0 rounded-lg p-1.5 text-muted disabled:opacity-40"
+                          >
+                            <Trash2 size={16} strokeWidth={1.75} />
+                          </button>
                         </li>
                       )
                     })}
@@ -558,6 +661,44 @@ export function ProfileModal({
                 >
                   {resetting ? t('auth.loading') : t('profile.changePassword')}
                 </button>
+                {deleteArmed ? (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-xs text-muted dark:text-zinc-400">
+                      {t('profile.deleteAccountHint')}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={deletingAccount}
+                      onClick={() => void deleteAccount()}
+                      className="w-full rounded-xl bg-rose-600 px-3 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+                    >
+                      {deletingAccount
+                        ? t('auth.loading')
+                        : t('profile.deleteAccountConfirm')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingAccount}
+                      onClick={() => setDeleteArmed(false)}
+                      className="w-full rounded-xl px-3 py-2 text-sm font-medium text-muted disabled:opacity-50"
+                    >
+                      {t('profile.deleteAccountCancel')}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={deletingAccount}
+                    onClick={() => {
+                      setError(null)
+                      setStatus(null)
+                      setDeleteArmed(true)
+                    }}
+                    className="w-full rounded-xl px-3 py-2.5 text-sm font-medium text-rose-600 dark:text-rose-400"
+                  >
+                    {t('profile.deleteAccount')}
+                  </button>
+                )}
                 {(status || error) && (
                   <div className="space-y-1">
                     {status && (

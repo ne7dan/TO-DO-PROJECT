@@ -746,6 +746,10 @@ html[data-accent='amber'] {
     background-size: cover;
   }
 
+  html.platform-ios .profile-ios-sheet--swipe {
+    box-shadow: -20px 0 40px rgba(0, 0, 0, 0.22);
+  }
+
   html.platform-ios .profile-ios-sheet .pull-to-refresh-root,
   html.platform-ios .profile-ios-sheet .pull-to-refresh__content,
   html.platform-ios .profile-ios-sheet .profile-scroll {
@@ -1835,6 +1839,82 @@ html[data-accent='amber'] {
 
   .animate-liquid-finish-ring {
     animation: none !important;
+  }
+}
+
+/* Входная заставка: логотип. Молнию добавим позже. */
+.splash-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  background-color: color-mix(in oklch, var(--bg-main) 86%, black);
+  background-image: none;
+  overflow: hidden;
+}
+
+.splash-stage {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: min(86vw, 22rem);
+  min-height: 11rem;
+}
+
+.splash-lockup {
+  position: relative;
+  z-index: 1;
+  animation: splash-lockup-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.splash-screen--leave {
+  animation: splash-out 0.55s ease forwards;
+  pointer-events: none;
+}
+
+@keyframes splash-lockup-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes splash-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-lockup,
+  .splash-screen--leave {
+    animation: none;
+  }
+
+  .splash-lockup {
+    opacity: 1;
+    transform: none;
+  }
+
+  .splash-screen--leave {
+    opacity: 0;
+    transition: opacity 0.2s linear;
   }
 }
 

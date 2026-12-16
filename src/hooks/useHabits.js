@@ -154,14 +154,14 @@ export function useHabits(userId) {
 
   const persistHabit = useCallback(
     async (habit) => {
-      if (!userId) return
+      if (!userId) return false
       const payload = habitToDbPayload(habit, userId)
       let lastError = null
       for (let i = 0; i < 4; i += 1) {
         const { error: upError } = await supabase
           .from('habits')
           .upsert(payload, { onConflict: 'id' })
-        if (!upError) return
+        if (!upError) return true
         lastError = upError
         await new Promise((resolve) => setTimeout(resolve, 220 * (i + 1)))
       }
@@ -169,6 +169,7 @@ export function useHabits(userId) {
         console.error('[habits] upsert', lastError.message)
         setError(lastError.message)
       }
+      return false
     },
     [userId],
   )
@@ -249,6 +250,63 @@ export function useHabits(userId) {
     [persistHabit],
   )
 
+  const unskipHabitForDate = useCallback(
+    (id, dateKey) => {
+      if (!id || !dateKey) return
+      setHabits((prev) => {
+        const next = normalizeHabits(prev).map((habit) => {
+          if (habit.id !== id || !habit.skippedDates?.[dateKey]) return habit
+          const skippedDates = { ...habit.skippedDates }
+          delete skippedDates[dateKey]
+          const updated = { ...habit, skippedDates }
+          void persistHabit(updated)
+          return updated
+        })
+        return next
+      })
+    },
+    [persistHabit],
+  )
+
+  const removeHabitLocal = useCallback((id) => {
+    setHabits((prev) => normalizeHabits(prev).filter((h) => h.id !== id))
+  }, [])
+
+  const putHabitLocal = useCallback((habit) => {
+    if (!habit?.id) return
+    setHabits((prev) => {
+      const list = normalizeHabits(prev)
+      if (list.some((h) => h.id === habit.id)) return list
+      return normalizeHabits([habit, ...list])
+    })
+  }, [])
+
+  const commitDeleteHabit = useCallback(
+    async (id) => {
+      if (!userId || !id) return false
+      const { error: delError } = await supabase
+        .from('habits')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', userId)
+      if (delError) {
+        setError(delError.message)
+        return false
+      }
+      return true
+    },
+    [userId],
+  )
+
+  const restoreHabit = useCallback(
+    async (habit) => {
+      if (!habit?.id) return false
+      putHabitLocal(habit)
+      return persistHabit(habit)
+    },
+    [persistHabit, putHabitLocal],
+  )
+
   const deleteHabit = useCallback(
     (id) => {
       setHabits((prev) => normalizeHabits(prev).filter((h) => h.id !== id))
@@ -291,6 +349,11 @@ export function useHabits(userId) {
     toggleHabit,
     setHabitCompletion,
     skipHabitForDate,
+    unskipHabitForDate,
+    removeHabitLocal,
+    putHabitLocal,
+    commitDeleteHabit,
+    restoreHabit,
     deleteHabit,
     getHabitsForDate,
     getDoneCount,

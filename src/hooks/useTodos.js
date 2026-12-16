@@ -934,6 +934,75 @@ export function useTodos(userId) {
     [userId],
   )
 
+  const removeTodoLocal = useCallback((id) => {
+    setTodos((prev) => normalizeTodos(prev).filter((t) => t.id !== id))
+  }, [])
+
+  const removeTodosByHabitLocal = useCallback((habitId) => {
+    if (!habitId) return
+    setTodos((prev) => normalizeTodos(prev).filter((t) => t.habitId !== habitId))
+  }, [])
+
+  const putTodoLocal = useCallback((todo) => {
+    if (!todo?.id) return
+    setTodos((prev) => {
+      const list = normalizeTodos(prev)
+      if (list.some((t) => t.id === todo.id)) return list
+      return normalizeTodos([todo, ...list])
+    })
+  }, [])
+
+  const commitDeleteTodo = useCallback(
+    async (id) => {
+      if (!userId || !id) return false
+      const { error: deleteError } = await supabase
+        .from('todos')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', userId)
+      if (deleteError) {
+        setError(deleteError.message)
+        return false
+      }
+      return true
+    },
+    [userId],
+  )
+
+  const restoreTodo = useCallback(
+    async (todo) => {
+      if (!todo?.id || !userId) return false
+      putTodoLocal(todo)
+      const { error: insertError } = await insertTodoRow(supabase, todo, userId)
+      if (insertError) {
+        const message = insertError.message || ''
+        if (/duplicate key|already exists|23505/i.test(message)) return true
+        setError(message)
+        setTodos((prev) => normalizeTodos(prev).filter((t) => t.id !== todo.id))
+        return false
+      }
+      return true
+    },
+    [putTodoLocal, userId],
+  )
+
+  const deleteTodosByHabitRemote = useCallback(
+    async (habitId) => {
+      if (!habitId || !userId) return false
+      const { error: deleteError } = await supabase
+        .from('todos')
+        .delete()
+        .eq('user_id', userId)
+        .eq('habit_id', habitId)
+      if (deleteError) {
+        setError(deleteError.message)
+        return false
+      }
+      return true
+    },
+    [userId],
+  )
+
   const addSubtask = useCallback(
     async (todoId, text) => {
       const safeText = sanitizeTodoText(text)
@@ -1113,6 +1182,12 @@ export function useTodos(userId) {
     setTodoCompletionByHabit,
     toggleTodo,
     deleteTodo,
+    removeTodoLocal,
+    removeTodosByHabitLocal,
+    putTodoLocal,
+    commitDeleteTodo,
+    restoreTodo,
+    deleteTodosByHabitRemote,
     addSubtask,
     toggleSubtask,
     deleteSubtask,

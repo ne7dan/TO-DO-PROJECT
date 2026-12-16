@@ -15,6 +15,9 @@ export function Header({
   userEmail,
   onSignOut,
   onRequestPasswordReset,
+  deletedItems,
+  onRestoreDeleted,
+  onForgetDeleted,
 }) {
   const { t } = useLocale()
   const [profileOpen, setProfileOpen] = useState(false)
@@ -97,6 +100,10 @@ export function Header({
         accent={accent}
         onBgThemeChange={onBgThemeChange}
         onAccentChange={onAccentChange}
+        deletedItems={deletedItems}
+        onRestoreDeleted={onRestoreDeleted}
+        onForgetDeleted={onForgetDeleted}
+        onSignOut={onSignOut}
       />
     </>
   )

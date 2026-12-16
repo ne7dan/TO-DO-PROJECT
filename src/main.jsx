@@ -6,6 +6,7 @@ import './index.css'
 import App from './App.jsx'
 import { LocaleProvider } from './i18n/LocaleContext.jsx'
 import { PullToRefresh } from './components/PullToRefresh.jsx'
+import { SplashScreen } from './components/SplashScreen.jsx'
 import { isIosNative } from './utils/platform.js'
 
 if (isIosNative()) {
@@ -41,6 +42,7 @@ createRoot(document.getElementById('root')).render(
       <PullToRefresh>
         <App />
       </PullToRefresh>
+      <SplashScreen />
     </LocaleProvider>
   </StrictMode>,
 )

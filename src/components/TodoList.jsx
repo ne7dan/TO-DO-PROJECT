@@ -137,10 +137,12 @@ export function TodoList({
             {dayMeta.isToday ? (
               <p className="text-[10px] uppercase tracking-[0.18em] text-muted dark:text-zinc-300 mb-1">
                 {t('todos.today')}
+                {dayMeta.weekday ? ` — ${dayMeta.weekday}` : ''}
               </p>
             ) : (
               <p className="text-[10px] uppercase tracking-[0.18em] text-muted dark:text-zinc-300 mb-1">
                 {t('todos.selectedDay')}
+                {dayMeta.weekday ? ` — ${dayMeta.weekday}` : ''}
               </p>
             )}
             <div className="flex items-center gap-1.5 min-w-0">

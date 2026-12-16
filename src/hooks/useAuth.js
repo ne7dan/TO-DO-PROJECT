@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { App } from '@capacitor/app'
 import { supabase } from '../supabaseClient'
 import { normalizeAuthError } from '../utils/authErrors'
 import { getDeviceKey, getDeviceLabel } from '../utils/deviceInfo'
+import {
+  clearCurrentDeviceRevoked,
+  forgetDeviceSeen,
+  isCurrentDeviceRevoked,
+  rememberDeviceSeen,
+  wasDeviceSeen,
+  currentDeviceStillRegistered,
+} from '../lib/deviceRegistry'
 import {
   clearLoginFailures,
   getLoginLockStatus,
@@ -13,8 +23,8 @@ function looksLikeEmail(value) {
   return String(value).includes('@')
 }
 
-async function touchCurrentDevice(userId) {
-  if (!userId) return
+async function touchCurrentDevice(userId, { registerIfMissing = true } = {}) {
+  if (!userId || isCurrentDeviceRevoked()) return
   const device_key = getDeviceKey()
   const user_agent =
     typeof navigator !== 'undefined' ? navigator.userAgent : ''
@@ -35,8 +45,19 @@ async function touchCurrentDevice(userId) {
   }
 
   const rows = sameLabel ?? []
+  const ownsKey = rows.some((row) => row.device_key === device_key)
+  if (!registerIfMissing && wasDeviceSeen(userId, device_key) && !ownsKey) {
+    forgetDeviceSeen(userId, device_key)
+    await supabase.auth.signOut()
+    return
+  }
+
   const keep =
     rows.find((r) => r.device_key === device_key) ?? rows[0] ?? null
+
+  if (!keep?.id && !registerIfMissing) {
+    return
+  }
 
   if (keep?.id) {
     const { error: updError } = await supabase
@@ -44,7 +65,10 @@ async function touchCurrentDevice(userId) {
       .update({ device_key, user_agent, last_seen, label })
       .eq('id', keep.id)
       .eq('user_id', userId)
-    if (updError) console.error('[auth] device update', updError.message)
+    if (updError) {
+      console.error('[auth] device update', updError.message)
+      return
+    }
 
     const removeIds = rows.filter((r) => r.id !== keep.id).map((r) => r.id)
     if (removeIds.length > 0) {
@@ -55,6 +79,7 @@ async function touchCurrentDevice(userId) {
         .in('id', removeIds)
       if (delError) console.error('[auth] device dedupe', delError.message)
     }
+    rememberDeviceSeen(userId, device_key)
     return
   }
 
@@ -68,7 +93,11 @@ async function touchCurrentDevice(userId) {
     },
     { onConflict: 'user_id,device_key' },
   )
-  if (error) console.error('[auth] device upsert', error.message)
+  if (error) {
+    console.error('[auth] device upsert', error.message)
+    return
+  }
+  rememberDeviceSeen(userId, device_key)
 }
 
 /**
@@ -89,7 +118,7 @@ export function useAuth() {
       setSession(data.session ?? null)
       setLoading(false)
       if (data.session?.user?.id) {
-        void touchCurrentDevice(data.session.user.id)
+        void touchCurrentDevice(data.session.user.id, { registerIfMissing: false })
       }
     })
 
@@ -103,7 +132,8 @@ export function useAuth() {
         setRecoveryMode(true)
       }
       if (event === 'SIGNED_IN' && nextSession?.user?.id) {
-        void touchCurrentDevice(nextSession.user.id)
+        clearCurrentDeviceRevoked()
+        void touchCurrentDevice(nextSession.user.id, { registerIfMissing: true })
       }
       if (event === 'SIGNED_OUT') {
         setRecoveryMode(false)
@@ -115,6 +145,61 @@ export function useAuth() {
       subscription.unsubscribe()
     }
   }, [])
+
+  useEffect(() => {
+    const userId = session?.user?.id
+    if (!userId) return undefined
+    let cancelled = false
+
+    const check = async () => {
+      if (cancelled || isCurrentDeviceRevoked() || !wasDeviceSeen(userId)) return
+      const { ok, missing } = await currentDeviceStillRegistered(userId)
+      if (cancelled || !ok || !missing) return
+      forgetDeviceSeen(userId)
+      await supabase.auth.signOut()
+    }
+
+    const interval = window.setInterval(() => {
+      void check()
+    }, 8000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void check()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
+    let appListener
+    if (Capacitor.isNativePlatform()) {
+      void App.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) void check()
+      }).then((handle) => {
+        appListener = handle
+      })
+    }
+
+    const channel = supabase
+      .channel(`user-devices-${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'user_devices',
+          filter: `user_id=eq.${userId}`,
+        },
+        () => {
+          void check()
+        },
+      )
+      .subscribe()
+
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisible)
+      void appListener?.remove()
+      void supabase.removeChannel(channel)
+    }
+  }, [session?.user?.id])
 
   const signUp = useCallback(async (email, password, nickname = '') => {
     setError(null)

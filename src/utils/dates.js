@@ -25,6 +25,10 @@ export function formatDayMeta(dateKey, localeTag = 'ru-RU') {
     isToday: dateKey === today,
     day: date.getDate(),
     month: date.toLocaleDateString(localeTag, { month: 'long' }),
+    weekday: date
+      .toLocaleDateString(localeTag, { weekday: 'short' })
+      .replace(/\./g, '')
+      .trim(),
   }
 }
 
